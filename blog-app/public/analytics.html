@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Аналітична панель</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+    <div class="container">
+        <h1>📝 Блог на MongoDB</h1>
+        <nav></nav>
+        <div class="user-box">Користувач: <select id="userSelect"></select></div>
+    </div>
+</header>
+
+<main class="container">
+    <div class="page-head">
+        <h2 class="page-title">Аналітична панель</h2>
+        <div class="actions">
+            <button class="btn" id="refreshBtn">Оновити (з кешем)</button>
+            <button class="btn" id="noCacheBtn">Оновити без кешу</button>
+            <button class="btn bad" id="clearBtn">Очистити кеш (адмін)</button>
+        </div>
+    </div>
+    <div id="status" class="info"></div>
+    <div id="kpis" class="kpis"></div>
+
+    <div class="grid2">
+        <div class="panel"><h3>Топ-10 авторів за кількістю постів</h3><div id="chAuthors"></div></div>
+        <div class="panel"><h3>Пости за категоріями</h3><div id="chCats"></div></div>
+        <div class="panel"><h3>Публікації за місяцями</h3><div id="chMonthsPosts"></div>
+            <h3 style="margin-top:1rem">Перегляди постів за місяцями публікації</h3><div id="chMonthsViews"></div></div>
+        <div class="panel"><h3>Коментарі за статусами модерації</h3><div id="chComments"></div></div>
+        <div class="panel"><h3>Популярні теги</h3><div id="chTags"></div></div>
+        <div class="panel"><h3>Перегляди за останні 14 днів</h3><div id="chDays"></div></div>
+        <div class="panel"><h3>Географія постів</h3><div id="chMap"></div></div>
+        <div class="panel"><h3>Топ-5 постів за переглядами</h3><div id="topPosts"></div></div>
+    </div>
+    <div class="panel"><h3>Стан кешу сервера</h3><div id="cacheBox"></div></div>
+</main>
+
+<script src="common.js"></script>
+<script src="map.js"></script>
+<script>
+    const $ = id => document.getElementById(id);
+    const COLORS = ['#0ea5e9', '#14b8a6', '#8b5cf6', '#f59e0b', '#ef4444', '#22c55e', '#ec4899', '#64748b'];
+    const trunc = (s, n) => { s = String(s); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
+    function niceMax(v) {
+        if (v <= 0) return 1;
+        const p = Math.pow(10, Math.floor(Math.log10(v))), f = v / p;
+        return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p;
+    }
+    const noData = (el, text) => { el.innerHTML = '<p class="empty">' + (text || 'Немає даних') + '</p>'; };
+
+    // ---------- графіки на SVG ----------
+    function hbar(el, rows, color) {                       // горизонтальні стовпчики
+        if (!rows.length) return noData(el);
+        const W = 560, rowH = 28, left = 190, right = 50, H = rows.length * rowH + 8;
+        const max = Math.max(...rows.map(r => r.value), 1);
+        const bars = rows.map((r, i) => {
+            const y = i * rowH + 4, w = Math.max(2, (W - left - right) * r.value / max);
+            return `<text x="${left - 8}" y="${y + 17}" text-anchor="end" font-size="13" fill="#334155">${esc(trunc(r.label, 26))}</text>
+                <rect x="${left}" y="${y + 3}" width="${w.toFixed(1)}" height="${rowH - 10}" rx="4" fill="${color}"><title>${esc(r.label)}: ${esc(r.tip || r.value)}</title></rect>
+                <text x="${(left + w + 6).toFixed(1)}" y="${y + 17}" font-size="12" fill="#475569">${r.value}</text>`;
+        }).join('');
+        el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" class="chart">${bars}</svg>`;
+    }
+
+    function vbar(el, rows, color) {                       // вертикальні стовпчики
+        if (!rows.length) return noData(el);
+        const W = 560, H = 230, l = 46, r = 10, t = 18, b = 36;
+        const max = niceMax(Math.max(...rows.map(x => x.value), 1)), bw = (W - l - r) / rows.length;
+        let g = '';
+        for (let i = 0; i <= 4; i++) {
+            const v = max * i / 4, y = t + (H - t - b) * (1 - i / 4);
+            g += `<line x1="${l}" y1="${y}" x2="${W - r}" y2="${y}" stroke="#e2e8f0"/><text x="${l - 6}" y="${y + 4}" text-anchor="end" font-size="11" fill="#64748b">${Math.round(v)}</text>`;
+        }
+        const bars = rows.map((p, i) => {
+            const h = (H - t - b) * p.value / max, x = l + i * bw + bw * 0.15;
+            return `<rect x="${x.toFixed(1)}" y="${(H - b - h).toFixed(1)}" width="${(bw * 0.7).toFixed(1)}" height="${h.toFixed(1)}" rx="3" fill="${color}"><title>${esc(p.label)}: ${p.value}</title></rect>
+                <text x="${(x + bw * 0.35).toFixed(1)}" y="${(H - b - h - 4).toFixed(1)}" text-anchor="middle" font-size="11" fill="#475569">${p.value}</text>
+                <text x="${(x + bw * 0.35).toFixed(1)}" y="${H - b + 16}" text-anchor="middle" font-size="11" fill="#475569">${esc(p.label)}</text>`;
+        }).join('');
+        el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" class="chart">${g}${bars}</svg>`;
+    }
+
+    function lineChart(el, rows, color) {                  // лінійний графік з областю
+        if (!rows.length) return noData(el);
+        const W = 560, H = 230, l = 52, r = 16, t = 18, b = 36;
+        const max = niceMax(Math.max(...rows.map(x => x.value), 1));
+        const X = i => l + (W - l - r) * (rows.length === 1 ? 0.5 : i / (rows.length - 1));
+        const Y = v => t + (H - t - b) * (1 - v / max);
+        let g = '';
+        for (let i = 0; i <= 4; i++) {
+            const v = max * i / 4, y = Y(v);
+            g += `<line x1="${l}" y1="${y}" x2="${W - r}" y2="${y}" stroke="#e2e8f0"/><text x="${l - 6}" y="${y + 4}" text-anchor="end" font-size="11" fill="#64748b">${Math.round(v)}</text>`;
+        }
+        const pts = rows.map((p, i) => X(i).toFixed(1) + ',' + Y(p.value).toFixed(1)).join(' ');
+        const area = X(0).toFixed(1) + ',' + Y(0).toFixed(1) + ' ' + pts + ' ' + X(rows.length - 1).toFixed(1) + ',' + Y(0).toFixed(1);
+        const dots = rows.map((p, i) => `<circle cx="${X(i).toFixed(1)}" cy="${Y(p.value).toFixed(1)}" r="4" fill="${color}"><title>${esc(p.label)}: ${p.value}</title></circle>`).join('');
+        const step = Math.ceil(rows.length / 8);
+        const labels = rows.map((p, i) => i % step === 0 ? `<text x="${X(i).toFixed(1)}" y="${H - b + 16}" text-anchor="middle" font-size="11" fill="#475569">${esc(p.label)}</text>` : '').join('');
+        el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" class="chart">${g}<polygon points="${area}" fill="${color}" opacity=".12"/><polyline points="${pts}" fill="none" stroke="${color}" stroke-width="2.5"/>${dots}${labels}</svg>`;
+    }
+
+    function donut(el, rows) {                             // кільцева діаграма
+        const total = rows.reduce((s, r) => s + r.value, 0);
+        if (!total) return noData(el);
+        const R = 70, C = 2 * Math.PI * R;
+        let off = 0;
+        const segs = rows.map(r => {
+            const len = C * r.value / total;
+            const s = `<circle r="${R}" cx="100" cy="100" fill="none" stroke="${r.color}" stroke-width="32" stroke-dasharray="${len.toFixed(2)} ${(C - len).toFixed(2)}" stroke-dashoffset="${(-off).toFixed(2)}" transform="rotate(-90 100 100)"><title>${esc(r.label)}: ${r.value}</title></circle>`;
+            off += len;
+            return s;
+        }).join('');
+        const legend = rows.map(r => `<li><i style="background:${r.color}"></i>${esc(r.label)}: <b>${r.value}</b> (${Math.round(r.value / total * 100)}%)</li>`).join('');
+        el.innerHTML = `<div class="donut"><svg viewBox="0 0 200 200" class="donut-svg">${segs}
+            <text x="100" y="98" text-anchor="middle" font-size="26" font-weight="700" fill="#1e293b">${total}</text>
+            <text x="100" y="118" text-anchor="middle" font-size="12" fill="#64748b">коментарів</text></svg><ul class="legend">${legend}</ul></div>`;
+    }
+
+    // ---------- завантаження даних ----------
+    const ST = { pending: ['Очікують перевірки', '#f59e0b'], approved: ['Схвалені', '#16a34a'], rejected: ['Відхилені', '#dc2626'] };
+
+    async function loadDashboard(noCache) {
+        const t = performance.now();
+        try {
+            const res = await fetch('/api/stats/dashboard' + (noCache ? '?nocache=1' : ''));
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            const d = await res.json();
+            $('status').textContent = 'Дані сформовано: ' + formatDateTime(d.generated_at) + '. Відповідь сервера за ' +
+                Math.round(performance.now() - t) + ' мс, заголовок X-Cache: ' + (res.headers.get('X-Cache') || '—');
+            render(d);
+        } catch (e) { $('status').innerHTML = '<span class="msg err">Не вдалося завантажити статистику: ' + esc(e.message) + '</span>'; }
+        loadCache();
+    }
+
+    function render(d) {
+        const o = d.overview;
+        $('kpis').innerHTML = [['Постів у базі', o.posts], ['Опубліковано', o.published], ['Користувачів', o.users],
+            ['Переглядів', o.views], ['Лайків', o.likes], ['Коментарів', o.comments]]
+            .map(([l, v]) => `<div class="kpi"><div class="v">${v ?? 0}</div><div class="l">${l}</div></div>`).join('');
+
+        hbar($('chAuthors'), d.topAuthors.map(a => ({ label: a.username, value: a.posts, tip: a.posts + ' постів, ' + a.views + ' переглядів, ' + a.likes + ' лайків' })), COLORS[0]);
+        hbar($('chCats'), d.categories.map(c => ({ label: c.category, value: c.posts, tip: c.posts + ' постів, ' + c.views + ' переглядів' })), COLORS[1]);
+        const m = d.months.map(x => ({ label: x.month.slice(5) + '.' + x.month.slice(2, 4), posts: x.posts, views: x.views }));
+        vbar($('chMonthsPosts'), m.map(x => ({ label: x.label, value: x.posts })), COLORS[2]);
+        lineChart($('chMonthsViews'), m.map(x => ({ label: x.label, value: x.views })), COLORS[3]);
+        donut($('chComments'), d.commentStatuses.map(s => ({ label: (ST[s.status] || [s.status])[0], value: s.count, color: (ST[s.status] || [0, '#64748b'])[1] })));
+        hbar($('chTags'), d.tags.map(t => ({ label: '#' + t.tag, value: t.posts })), COLORS[5]);
+        d.viewsByDay.length
+            ? lineChart($('chDays'), d.viewsByDay.map(v => ({ label: v.day.slice(5), value: v.views })), COLORS[4])
+            : noData($('chDays'), 'Даних про перегляди за 14 днів ще немає: відкрийте кілька постів у стрічці й оновіть панель.');
+        $('topPosts').innerHTML = d.topPosts.length ? `<table class="mini-table"><thead><tr><th>Пост</th><th>Перегляди</th><th>Лайки</th></tr></thead><tbody>` +
+            d.topPosts.map(p => `<tr><td>${esc(p.title)}</td><td>${p.views}</td><td>${p.likes ?? 0}</td></tr>`).join('') + '</tbody></table>' : '<p class="empty">Немає даних</p>';
+    }
+
+    async function loadMap() {
+        try {
+            const geo = await api('/api/posts/geo');
+            const byPlace = {};
+            geo.forEach(g => { const k = g.place || 'без назви'; (byPlace[k] = byPlace[k] || { lon: g.lon, lat: g.lat, n: 0 }).n++; });
+            renderMap($('chMap'), { points: Object.entries(byPlace).map(([place, v]) => ({
+                lon: v.lon, lat: v.lat, r: 8 + v.n * 2, label: String(v.n), caption: place, color: '#0ea5e9',
+                title: place + ': ' + v.n + ' постів' })) });
+        } catch (e) { noData($('chMap'), 'Немає геоданих'); }
+    }
+
+    async function loadCache() {
+        try {
+            const c = await api('/api/cache/stats');
+            $('cacheBox').innerHTML = `<div class="kpis">
+                <div class="kpi"><div class="v">${c.entries}</div><div class="l">записів (макс. ${c.max_entries})</div></div>
+                <div class="kpi"><div class="v">${c.hits}</div><div class="l">влучань</div></div>
+                <div class="kpi"><div class="v">${c.misses}</div><div class="l">промахів</div></div>
+                <div class="kpi"><div class="v">${c.hit_rate_percent}%</div><div class="l">частка влучань</div></div>
+                <div class="kpi"><div class="v">${c.invalidated_entries}</div><div class="l">скинуто після змін</div></div></div>
+                ${c.keys.length ? `<table class="mini-table"><thead><tr><th>Ключ кешу</th><th>Спливає через, с</th></tr></thead><tbody>` +
+                c.keys.map(k => `<tr><td>${esc(k.key)}</td><td>${k.expires_in_sec}</td></tr>`).join('') + '</tbody></table>' : '<p class="empty">Кеш порожній</p>'}`;
+        } catch (e) { $('cacheBox').innerHTML = '<p class="empty">' + esc(e.message) + '</p>'; }
+    }
+
+    $('refreshBtn').onclick = () => loadDashboard(false);
+    $('noCacheBtn').onclick = () => loadDashboard(true);
+    $('clearBtn').onclick = async () => {
+        try { const r = await api('/api/cache', { method: 'DELETE' }); await loadDashboard(false);
+              $('status').textContent = 'Кеш очищено (записів: ' + r.cleared + '). ' + $('status').textContent;
+        } catch (e) { $('status').innerHTML = '<span class="msg err">' + esc(e.message) + '</span>'; }
+    };
+
+    initUserSelect().catch(() => { });
+    loadMap();
+    loadDashboard(false);
+</script>
+</body>
+</html>

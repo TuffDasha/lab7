@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Модерація коментарів</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+    <div class="container">
+        <h1>📝 Блог на MongoDB</h1>
+        <nav>
+            <a href="index.html">Стрічка</a>
+            <a href="add-post.html">Новий пост</a>
+            <a href="moderate.html" class="active">Модерація</a>
+        </nav>
+        <div class="user-box">Користувач: <select id="userSelect"></select></div>
+    </div>
+</header>
+
+<main class="container">
+    <h2 class="page-title">Модерація коментарів</h2>
+    <div id="msg" class="msg" style="display:none"></div>
+    <div class="tabs" id="tabs"></div>
+    <div id="tableBox"></div>
+</main>
+
+<script src="common.js"></script>
+<script>
+    let status = 'pending';
+    const TAB_NAMES = { pending: 'Очікують перевірки', approved: 'Схвалені', rejected: 'Відхилені' };
+
+    async function load() {
+        document.getElementById('tabs').innerHTML = '';
+        document.getElementById('tableBox').innerHTML = '';
+        try {
+            const data = await api('/api/moderation/comments?user_id=' + currentUserId() + '&status=' + status);
+            showMsg('msg', '', 'ok');
+            renderTabs(data.counts);
+            renderTable(data.items);
+        } catch (error) {
+            showMsg('msg', error.message, 'err');
+        }
+    }
+
+    function renderTabs(counts) {
+        const box = document.getElementById('tabs');
+        Object.keys(TAB_NAMES).forEach(s => {
+            const b = document.createElement('button');
+            b.className = 'tab' + (s === status ? ' active' : '');
+            b.textContent = TAB_NAMES[s] + ' (' + counts[s] + ')';
+            b.onclick = () => { status = s; load(); };
+            box.appendChild(b);
+        });
+    }
+
+    function renderTable(items) {
+        const box = document.getElementById('tableBox');
+        if (!items.length) { box.innerHTML = '<p>Коментарів із таким статусом немає.</p>'; return; }
+        box.innerHTML = '<table><thead><tr><th>Пост</th><th>Автор</th><th>Коментар</th><th>Дата</th><th>Дії</th></tr></thead><tbody>' +
+            items.map(c => `
+                <tr>
+                    <td>${esc(c.post_title)}</td>
+                    <td>${esc(c.author)}</td>
+                    <td>${esc(c.text)}</td>
+                    <td>${formatDate(c.created_at)}</td>
+                    <td>
+                        ${c.status !== 'approved' ? `<button class="btn good small" data-act="approved" data-post="${esc(c.post_id)}" data-comment="${esc(c.comment_id)}">Схвалити</button>` : ''}
+                        ${c.status !== 'rejected' ? `<button class="btn bad small" data-act="rejected" data-post="${esc(c.post_id)}" data-comment="${esc(c.comment_id)}">Відхилити</button>` : ''}
+                    </td>
+                </tr>`).join('') + '</tbody></table>';
+    }
+
+    document.getElementById('tableBox').onclick = async (e) => {
+        const btn = e.target.closest('button[data-act]');
+        if (!btn) return;
+        try {
+            await postJson('/api/moderation/comments', {
+                user_id: currentUserId(), post_id: btn.dataset.post,
+                comment_id: btn.dataset.comment, status: btn.dataset.act
+            });
+            load();
+        } catch (error) {
+            showMsg('msg', error.message, 'err');
+        }
+    };
+
+    initUserSelect(load).then(load).catch(e => showMsg('msg', e.message, 'err'));
+</script>
+</body>
+</html>

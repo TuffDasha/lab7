@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Пости поруч</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+    <div class="container">
+        <h1>📝 Блог на MongoDB</h1>
+        <nav></nav>
+        <div class="user-box">Користувач: <select id="userSelect"></select></div>
+    </div>
+</header>
+
+<main class="container">
+    <h2 class="page-title">Пошук постів за координатами</h2>
+    <div class="panel">
+        <div class="row">
+            <div class="field"><label>Місто</label><select id="city"></select></div>
+            <div class="field"><label>Широта</label><input id="lat" value="50.45"></div>
+            <div class="field"><label>Довгота</label><input id="lon" value="30.52"></div>
+            <div class="field"><label>Радіус, км</label><input id="radius" type="number" min="1" value="300"></div>
+            <div class="field"><label>Максимум постів</label><input id="limit" type="number" min="1" max="50" value="10"></div>
+            <button class="btn primary" id="go">Знайти поруч</button>
+        </div>
+        <div class="hint">Також можна клікнути по мапі: ця точка стане центром пошуку.</div>
+    </div>
+    <div id="msg" class="msg" style="display:none"></div>
+    <div class="grid2">
+        <div class="panel"><h3>Мапа (сірі точки: усі пости, сині: знайдені)</h3><div id="map"></div></div>
+        <div class="panel"><h3 id="resTitle">Результати</h3><ul id="results" class="res-list"></ul></div>
+    </div>
+</main>
+
+<script src="common.js"></script>
+<script src="map.js"></script>
+<script>
+    const $ = id => document.getElementById(id);
+    let geo = [];
+
+    function params() {
+        return { lat: parseFloat($('lat').value.replace(',', '.')), lon: parseFloat($('lon').value.replace(',', '.')),
+                 radius: parseFloat($('radius').value), limit: parseInt($('limit').value) || 10 };
+    }
+
+    function draw(d) {
+        const ctx = geo.map(g => ({ lon: g.lon, lat: g.lat, color: '#cbd5e1', r: 4, title: g.title + ' (' + g.place + ')' }));
+        const found = d ? d.items.map((p, i) => ({ lon: p.location.coordinates[0], lat: p.location.coordinates[1],
+            color: '#0ea5e9', r: 9, label: String(i + 1), title: p.title + ' (' + p.distance_km + ' км)' })) : [];
+        const p = params();
+        renderMap($('map'), {
+            points: ctx.concat(found),
+            center: isFinite(p.lat) && isFinite(p.lon) ? { lat: p.lat, lon: p.lon } : null,
+            radius_km: d ? d.radius_km : null,
+            onPick: (lat, lon) => {
+                $('lat').value = lat.toFixed(3); $('lon').value = lon.toFixed(3); $('city').value = '';
+                search();
+            }
+        });
+    }
+
+    async function search() {
+        const p = params();
+        showMsg('msg', '', 'ok');
+        if (!isFinite(p.lat) || !isFinite(p.lon) || !isFinite(p.radius)) return showMsg('msg', 'Вкажіть коректні координати та радіус', 'err');
+        try {
+            const d = await api(`/api/posts/nearby?lat=${p.lat}&lon=${p.lon}&radius=${p.radius}&limit=${p.limit}`);
+            $('resTitle').textContent = 'Знайдено постів: ' + d.count + ' (радіус ' + d.radius_km + ' км)';
+            $('results').innerHTML = d.items.length ? d.items.map((x, i) => `
+                <li><span class="n">${i + 1}</span>
+                    <div><a href="post.html?id=${esc(x._id)}">${esc(x.title)}</a><br>
+                    <span class="hint">📍 ${esc(x.location.place || '—')} · ${x.distance_km} км · 👤 ${esc(x.author.username)}</span></div></li>`).join('')
+                : '<li class="empty">У цьому радіусі постів немає.</li>';
+            draw(d);
+        } catch (e) { showMsg('msg', e.message, 'err'); }
+    }
+
+    async function init() {
+        $('city').innerHTML = '<option value="">— власні координати —</option>' +
+            CITIES.map((c, i) => `<option value="${i}">${esc(c.name)}</option>`).join('');
+        $('city').value = '0';
+        $('city').onchange = e => { const c = CITIES[e.target.value]; if (c) { $('lat').value = c.lat; $('lon').value = c.lon; search(); } };
+        $('go').onclick = search;
+        try { await initUserSelect(); } catch (e) { /* не критично */ }
+        try { geo = await api('/api/posts/geo'); } catch (e) { geo = []; }
+        draw(null);
+        search();
+    }
+    init();
+</script>
+</body>
+</html>

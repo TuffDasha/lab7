@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Новий пост</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+    <div class="container">
+        <h1>📝 Блог на MongoDB</h1>
+        <nav></nav>
+        <div class="user-box">Користувач: <select id="userSelect"></select></div>
+    </div>
+</header>
+
+<main class="container">
+    <h2 class="page-title">Додати новий пост</h2>
+    <div id="roleMsg" class="msg warn" style="display:none"></div>
+    <form id="postForm" class="card" novalidate>
+        <div class="field">
+            <label for="title">Назва *</label>
+            <input id="title" maxlength="200" placeholder="Наприклад: Як працюють індекси в MongoDB">
+        </div>
+        <div class="field">
+            <label for="category">Категорія *</label>
+            <select id="category"><option value="">— оберіть категорію —</option></select>
+        </div>
+        <div class="field">
+            <label for="excerpt">Короткий опис</label>
+            <input id="excerpt" maxlength="250" placeholder="Необов'язково: якщо порожньо, візьметься початок тексту">
+        </div>
+        <div class="field">
+            <label for="content">Текст * (щонайменше 100 символів)</label>
+            <textarea id="content"></textarea>
+            <div class="hint" id="counter">0 символів</div>
+        </div>
+        <div class="field">
+            <label for="tags">Теги</label>
+            <input id="tags" placeholder="Через кому: mongodb, nosql, індекси">
+            <div class="hint">До 10 тегів, повторювані прибираються автоматично.</div>
+        </div>
+        <div class="field">
+            <label for="city">Місце публікації (геолокація)</label>
+            <select id="city"><option value="">— без геолокації —</option></select>
+            <div class="row" style="margin-top:.5rem">
+                <div class="field"><label for="lat">Широта</label><input id="lat" placeholder="50.45"></div>
+                <div class="field"><label for="lon">Довгота</label><input id="lon" placeholder="30.52"></div>
+            </div>
+            <div class="hint">Оберіть місто або введіть координати вручну (обидва поля).</div>
+        </div>
+        <div class="field">
+            <label for="image">Адреса зображення</label>
+            <input id="image" placeholder="Необов'язково: https://...">
+        </div>
+        <div class="field">
+            <label for="status">Статус</label>
+            <select id="status">
+                <option value="published">Опублікувати одразу</option>
+                <option value="draft">Зберегти як чернетку</option>
+            </select>
+        </div>
+        <button type="submit" class="btn primary">Створити пост</button>
+        <div id="formMsg" class="msg" style="display:none"></div>
+    </form>
+</main>
+
+<script src="common.js"></script>
+<script>
+    function checkRole() {
+        const u = currentUser();
+        if (!u) showMsg('roleMsg', 'Оберіть у верхньому правому куті користувача з роллю «автор» або «адміністратор».', 'warn');
+        else if (u.role === 'reader') showMsg('roleMsg', 'Користувач «' + u.username + '» має роль «читач» і не може додавати пости.', 'warn');
+        else showMsg('roleMsg', '', 'warn');
+    }
+
+    async function init() {
+        const cats = await api('/api/categories');
+        const select = document.getElementById('category');
+        cats.forEach(c => {
+            const opt = document.createElement('option');
+            opt.value = c._id; opt.textContent = c.name;
+            select.appendChild(opt);
+        });
+        const citySel = document.getElementById('city');
+        CITIES.forEach((c, i) => {
+            const opt = document.createElement('option');
+            opt.value = i; opt.textContent = c.name;
+            citySel.appendChild(opt);
+        });
+        await initUserSelect(checkRole);
+        checkRole();
+    }
+
+    document.getElementById('city').onchange = e => {
+        const c = CITIES[e.target.value];
+        document.getElementById('lat').value = c ? c.lat : '';
+        document.getElementById('lon').value = c ? c.lon : '';
+    };
+    document.getElementById('content').oninput = e =>
+        document.getElementById('counter').textContent = e.target.value.trim().length + ' символів';
+
+    document.getElementById('postForm').onsubmit = async (e) => {
+        e.preventDefault();
+        const v = id => document.getElementById(id).value.trim();
+        if (v('title').length < 3) return showMsg('formMsg', 'Назва має містити щонайменше 3 символи', 'err');
+        if (!v('category')) return showMsg('formMsg', 'Оберіть категорію', 'err');
+        if (v('content').length < 100) return showMsg('formMsg', 'Текст має містити щонайменше 100 символів (зараз ' + v('content').length + ')', 'err');
+        const lat = v('lat').replace(',', '.'), lon = v('lon').replace(',', '.');
+        if ((lat && !lon) || (!lat && lon)) return showMsg('formMsg', 'Вкажіть і широту, і довготу (або жодної)', 'err');
+        if (lat && (!isFinite(lat) || !isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180)) {
+            return showMsg('formMsg', 'Некоректні координати', 'err');
+        }
+        const city = CITIES[document.getElementById('city').value];
+        try {
+            const body = {
+                title: v('title'), category_id: v('category'), excerpt: v('excerpt'), content: v('content'),
+                tags: v('tags'), featured_image: v('image'), status: v('status')
+            };
+            if (lat) { body.lat = lat; body.lon = lon; if (city) body.place = city.name; }
+            const r = await postJson('/api/posts', body);
+            showMsg('formMsg', 'Пост створено (' + (r.status === 'published' ? 'опубліковано' : 'чернетка') +
+                ', версія ' + r.version + '). Перегляньте його у стрічці.', 'ok');
+            e.target.reset();
+            document.getElementById('counter').textContent = '0 символів';
+        } catch (error) {
+            showMsg('formMsg', error.message, 'err');
+        }
+    };
+
+    init();
+</script>
+</body>
+</html>

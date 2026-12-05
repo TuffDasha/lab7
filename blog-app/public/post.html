@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Пост</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+    <div class="container">
+        <h1>📝 Блог на MongoDB</h1>
+        <nav></nav>
+        <div class="user-box">Користувач: <select id="userSelect"></select></div>
+    </div>
+</header>
+
+<main class="container">
+    <p style="margin:1rem 0"><a href="index.html">← До стрічки</a></p>
+    <div id="msg" class="msg" style="display:none"></div>
+    <article id="article" class="card wide"></article>
+    <div id="ownerTools"></div>
+
+    <section id="editPanel" class="card wide" style="display:none">
+        <h3>Редагування (кожне збереження створює нову версію)</h3>
+        <form id="editForm" novalidate style="margin-top:1rem">
+            <div class="field"><label>Назва</label><input id="eTitle" maxlength="200"></div>
+            <div class="field"><label>Категорія</label><select id="eCategory"></select></div>
+            <div class="field"><label>Короткий опис</label><input id="eExcerpt" maxlength="250"></div>
+            <div class="field"><label>Текст</label><textarea id="eContent"></textarea></div>
+            <div class="field"><label>Теги (через кому)</label><input id="eTags"></div>
+            <div class="field"><label>Примітка до змін</label><input id="eNote" placeholder="Що змінено і чому"></div>
+            <button type="submit" class="btn primary">Зберегти нову версію</button>
+            <button type="button" class="btn" id="cancelEdit">Закрити</button>
+            <div id="editMsg" class="msg" style="display:none"></div>
+        </form>
+    </section>
+
+    <section id="historyPanel" class="card wide" style="display:none">
+        <h3>Історія версій</h3>
+        <p class="hint">Рядок історії зберігає стан поста до наступної зміни. Відкат створює нову версію, нічого не видаляючи.</p>
+        <div id="historyBox"></div>
+        <div id="versionView"></div>
+    </section>
+
+    <section class="card wide">
+        <h3 id="commentsTitle">Коментарі</h3>
+        <label id="allBox" class="hint" style="display:none"><input type="checkbox" id="showAll"> показати коментарі всіх статусів (бачать лише автор поста й адміністратор)</label>
+        <div id="commentsTree"></div>
+        <div class="comment-form">
+            <h3 style="margin-top:1.2rem">Додати коментар</h3>
+            <textarea id="newComment" placeholder="Ваш коментар..."></textarea>
+            <button class="btn primary" id="sendComment">Надіслати</button>
+            <div id="cMsg" class="msg" style="display:none"></div>
+        </div>
+    </section>
+</main>
+
+<script src="common.js"></script>
+<script>
+    const postId = new URLSearchParams(location.search).get('id');
+    const $ = id => document.getElementById(id);
+    const ST = { pending: 'очікує перевірки', approved: 'схвалено', rejected: 'відхилено' };
+    let post = null, cats = [];
+
+    const isOwnerOrAdmin = () => {
+        const u = currentUser();
+        return !!u && !!post && (u.role === 'admin' || (u.role === 'author' && String(post.author.user_id) === String(u._id)));
+    };
+
+    async function init() {
+        if (!postId) return showMsg('msg', 'Не вказано пост: відкрийте його зі стрічки.', 'err');
+        try { await initUserSelect(() => location.reload()); } catch (e) { /* не критично */ }
+        try { post = await api('/api/posts/' + postId); }       // сервер збільшує лічильник переглядів
+        catch (e) { return showMsg('msg', 'Не вдалося завантажити пост: ' + e.message, 'err'); }
+        post.version = post.version || 1;
+        document.title = post.title;
+        $('allBox').style.display = isOwnerOrAdmin() ? 'block' : 'none';
+        renderArticle(); renderOwnerTools();
+        await loadComments();
+    }
+
+    // ---------- пост ----------
+    function renderArticle() {
+        const p = post;
+        const place = p.location && p.location.place ? `<span>📍 ${esc(p.location.place)}</span>` : '';
+        $('article').innerHTML = `
+            <img class="cover" src="${esc(p.featured_image)}" alt="" onerror="this.style.display='none'">
+            <h2>${esc(p.title)}</h2>
+            <div class="post-meta" style="margin:.75rem 0">
+                <span>👤 ${esc(p.author.username)}</span>
+                <span>📁 ${esc(p.category.name)}</span>
+                <span>📅 ${formatDate(p.published_at)}</span>
+                ${place}
+                <span>👁️ ${p.statistics.views}</span>
+                <span>🧬 версія ${p.version}</span>
+            </div>
+            <div class="tags" style="margin-bottom:1rem">${(p.tags || []).map(t => `<span class="tag">#${esc(t)}</span>`).join('')}</div>
+            <p style="white-space:pre-wrap">${esc(p.content)}</p>
+            <div class="votes">
+                <button id="likeBtn" class="btn vote ${p.my_vote === 'like' ? 'active' : ''}">👍 <span id="likes">${p.statistics.likes ?? 0}</span></button>
+                <button id="dislikeBtn" class="btn vote ${p.my_vote === 'dislike' ? 'active' : ''}">👎 <span id="dislikes">${p.statistics.dislikes ?? 0}</span></button>
+                <span id="voteMsg" class="info"></span>
+            </div>`;
+        $('likeBtn').onclick = () => vote('like');
+        $('dislikeBtn').onclick = () => vote('dislike');
+    }
+
+    async function vote(type) {
+        try {
+            const r = await postJson('/api/posts/' + postId + '/vote', { type });
+            $('likes').textContent = r.likes; $('dislikes').textContent = r.dislikes;
+            $('likeBtn').classList.toggle('active', r.my_vote === 'like');
+            $('dislikeBtn').classList.toggle('active', r.my_vote === 'dislike');
+            $('voteMsg').textContent = 'Рейтинг поста: ' + r.rating;
+        } catch (e) { $('voteMsg').textContent = e.message; }
+    }
+
+    // Після змін підтягуємо стан із версій, не збільшуючи лічильник переглядів
+    async function syncFromServer() {
+        const h = await api('/api/posts/' + postId + '/history');
+        const cur = await api('/api/posts/' + postId + '/versions/' + h.current_version);
+        Object.assign(post, cur.snapshot, { version: h.current_version });
+    }
+
+    // ---------- інструменти автора й адміністратора ----------
+    function renderOwnerTools() {
+        const box = $('ownerTools');
+        if (!isOwnerOrAdmin()) { box.innerHTML = ''; return; }
+        const admin = currentUser().role === 'admin';
+        box.innerHTML = `<div class="actions">
+            <button class="btn" id="editBtn">✏️ Редагувати</button>
+            <button class="btn" id="histBtn">🕘 Історія версій</button>
+            <button class="btn" id="archBtn">📦 Архівувати</button>
+            ${admin ? '<button class="btn bad" id="hardBtn">🗑️ Видалити остаточно</button>' : ''}</div>`;
+        $('editBtn').onclick = openEdit;
+        $('histBtn').onclick = openHistory;
+        $('archBtn').onclick = async () => {
+            if (!confirm('Архівувати пост? Він зникне зі стрічки, але його можна відновити з історії.')) return;
+            try { await api('/api/posts/' + postId, { method: 'DELETE' });
+                  showMsg('msg', 'Пост архівовано. Перенаправлення до стрічки...', 'ok');
+                  setTimeout(() => location.href = 'index.html', 1500);
+            } catch (e) { showMsg('msg', e.message, 'err'); }
+        };
+        if (admin) $('hardBtn').onclick = async () => {
+            if (!confirm('Видалити пост остаточно разом з історією, голосами й сповіщеннями?')) return;
+            try { await api('/api/posts/' + postId + '?hard=true', { method: 'DELETE' });
+                  showMsg('msg', 'Пост видалено остаточно. Перенаправлення до стрічки...', 'ok');
+                  setTimeout(() => location.href = 'index.html', 1500);
+            } catch (e) { showMsg('msg', e.message, 'err'); }
+        };
+    }
+
+    async function openEdit() {
+        if (!cats.length) cats = await api('/api/categories');
+        $('eCategory').innerHTML = cats.map(c => `<option value="${esc(c._id)}">${esc(c.name)}</option>`).join('');
+        $('eCategory').value = post.category.category_id;
+        $('eTitle').value = post.title; $('eExcerpt').value = post.excerpt || '';
+        $('eContent').value = post.content; $('eTags').value = (post.tags || []).join(', '); $('eNote').value = '';
+        showMsg('editMsg', '', 'ok');
+        $('historyPanel').style.display = 'none';
+        $('editPanel').style.display = 'block';
+        $('editPanel').scrollIntoView({ behavior: 'smooth' });
+    }
+    $('cancelEdit').onclick = () => { $('editPanel').style.display = 'none'; };
+
+    $('editForm').onsubmit = async (e) => {
+        e.preventDefault();
+        try {
+            const r = await putJson('/api/posts/' + postId, {
+                title: $('eTitle').value, category_id: $('eCategory').value, excerpt: $('eExcerpt').value,
+                content: $('eContent').value, tags: $('eTags').value, note: $('eNote').value,
+                expected_version: post.version               // захист від паралельних змін
+            });
+            if (!r.changed_fields.length) return showMsg('editMsg', 'Змін не виявлено: нова версія не створюється.', 'warn');
+            await syncFromServer();
+            renderArticle(); renderOwnerTools();
+            showMsg('editMsg', 'Збережено. Нова версія: ' + r.version + '. Змінені поля: ' + r.changed_fields.join(', '), 'ok');
+        } catch (err) { showMsg('editMsg', err.message, 'err'); }
+    };
+
+    // ---------- історія версій ----------
+    async function openHistory() {
+        $('editPanel').style.display = 'none';
+        $('historyPanel').style.display = 'block';
+        $('versionView').innerHTML = '';
+        try {
+            const h = await api('/api/posts/' + postId + '/history');
+            const rows = h.items.map(i => `<tr>
+                <td>${i.version}</td><td>${esc(i.changed_by)}</td><td>${esc(i.changed_fields.join(', '))}</td>
+                <td>${esc(i.note || '')}</td><td>${formatDateTime(i.changed_at)}</td>
+                <td><button class="btn small" data-act="view" data-v="${i.version}">Показати</button>
+                    <button class="btn small" data-act="rollback" data-v="${i.version}">Відкотити</button></td></tr>`).join('');
+            $('historyBox').innerHTML = `<table class="mini-table"><thead><tr><th>Версія</th><th>Хто вніс наступну зміну</th>
+                <th>Змінені поля</th><th>Примітка</th><th>Коли</th><th>Дії</th></tr></thead><tbody>
+                <tr class="cur"><td>${h.current_version}</td><td colspan="5">поточна версія</td></tr>${rows}</tbody></table>
+                ${h.items.length ? '' : '<p class="empty">Історія порожня: пост ще не редагувався.</p>'}`;
+        } catch (e) { $('historyBox').innerHTML = '<div class="msg err">' + esc(e.message) + '</div>'; }
+        $('historyPanel').scrollIntoView({ behavior: 'smooth' });
+    }
+
+    const FIELDS = [['title', 'Назва'], ['excerpt', 'Короткий опис'], ['content', 'Текст'], ['tags', 'Теги'],
+                    ['category', 'Категорія'], ['featured_image', 'Зображення']];
+    function fmtField(k, v) {
+        if (v === undefined || v === null) return '—';
+        if (k === 'content') return v.length + ' символів: «' + esc(v.slice(0, 70)) + '…»';
+        if (k === 'tags') return esc(v.join(', '));
+        if (k === 'category') return esc(v.name);
+        return esc(String(v));
+    }
+    function diffTable(a, b, la, lb) {
+        const rows = FIELDS.filter(([k]) => JSON.stringify(a[k]) !== JSON.stringify(b[k]))
+            .map(([k, n]) => `<tr><td>${n}</td><td>${fmtField(k, a[k])}</td><td>${fmtField(k, b[k])}</td></tr>`).join('');
+        return rows ? `<table class="mini-table"><thead><tr><th>Поле</th><th>Версія ${la}</th><th>Версія ${lb}</th></tr></thead><tbody>${rows}</tbody></table>`
+                    : '<p class="empty">Відмінностей немає.</p>';
+    }
+
+    $('historyBox').onclick = async (e) => {
+        const btn = e.target.closest('button[data-act]');
+        if (!btn) return;
+        const v = Number(btn.dataset.v);
+        try {
+            if (btn.dataset.act === 'view') {
+                const old = await api('/api/posts/' + postId + '/versions/' + v);
+                const cur = await api('/api/posts/' + postId + '/versions/' + post.version);
+                $('versionView').innerHTML = `<div class="version-view"><h4>Версія ${v} порівняно з поточною (${post.version})</h4>
+                    ${diffTable(old.snapshot, cur.snapshot, v, post.version)}
+                    <details><summary>Повний текст версії ${v}</summary><p style="white-space:pre-wrap">${esc(old.snapshot.content)}</p></details></div>`;
+            } else {
+                if (!confirm('Відкотити пост до версії ' + v + '? Буде створено нову версію ' + (post.version + 1) + '.')) return;
+                const r = await postJson('/api/posts/' + postId + '/rollback', { version: v });
+                await syncFromServer();
+                renderArticle(); renderOwnerTools();
+                await openHistory();
+                $('versionView').innerHTML = `<div class="msg ok">Відкат до версії ${r.restored_from} виконано. Поточна версія: ${r.version}.</div>`;
+            }
+        } catch (err) { $('versionView').innerHTML = '<div class="msg err">' + esc(err.message) + '</div>'; }
+    };
+
+    // ---------- вкладені коментарі ----------
+    function renderNodes(nodes) {
+        return nodes.map(n => `
+            <div class="thread">
+                <div class="comment ${n.status !== 'approved' ? 'muted' : ''}">
+                    <div class="comment-author">${esc(n.author)}<span class="st st-${esc(n.status)}">${esc(ST[n.status] || n.status)}</span></div>
+                    <div class="comment-date">${formatDateTime(n.created_at)}</div>
+                    <p>${esc(n.text)}</p>
+                    ${n.status === 'approved' && currentUser() && n.depth < 5
+                        ? `<button class="btn small reply" data-id="${esc(n.comment_id)}" data-author="${esc(n.author)}">Відповісти</button>` : ''}
+                    <div class="reply-slot" id="slot-${esc(n.comment_id)}"></div>
+                </div>
+                <div class="children">${renderNodes(n.replies)}</div>
+            </div>`).join('');
+    }
+
+    async function loadComments() {
+        const all = isOwnerOrAdmin() && $('showAll').checked;
+        try {
+            const d = await api('/api/posts/' + postId + '/comments' + (all ? '?all=true' : ''));
+            $('commentsTitle').textContent = 'Коментарі (' + d.total + ')';
+            $('commentsTree').innerHTML = d.comments.length ? renderNodes(d.comments)
+                : '<p class="empty">Схвалених коментарів ще немає.</p>';
+        } catch (e) { $('commentsTree').innerHTML = '<div class="msg err">' + esc(e.message) + '</div>'; }
+    }
+    $('showAll').onchange = loadComments;
+
+    $('commentsTree').onclick = (e) => {
+        const rb = e.target.closest('.reply');
+        if (rb) {
+            $('slot-' + rb.dataset.id).innerHTML = `<textarea id="rt-${esc(rb.dataset.id)}" placeholder="Відповідь для ${esc(rb.dataset.author)}..."></textarea>
+                <button class="btn primary small send-reply" data-id="${esc(rb.dataset.id)}">Надіслати відповідь</button>
+                <button class="btn small cancel-reply" data-id="${esc(rb.dataset.id)}">Скасувати</button>`;
+            return;
+        }
+        const sb = e.target.closest('.send-reply');
+        if (sb) return sendComment(sb.dataset.id, $('rt-' + sb.dataset.id).value);
+        const cb = e.target.closest('.cancel-reply');
+        if (cb) $('slot-' + cb.dataset.id).innerHTML = '';
+    };
+    $('sendComment').onclick = () => sendComment(null, $('newComment').value);
+
+    async function sendComment(parentId, text) {
+        try {
+            const body = { text };
+            if (parentId) body.parent_id = parentId;
+            const r = await postJson('/api/posts/' + postId + '/comments', body);
+            if (!parentId) $('newComment').value = '';
+            showMsg('cMsg', r.message + '. Він з’явиться після схвалення модератором (рівень вкладеності: ' + r.depth + ').', 'ok');
+            await loadComments();
+        } catch (e) { showMsg('cMsg', e.message, 'err'); }
+    }
+
+    init();
+</script>
+</body>
+</html>

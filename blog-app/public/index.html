@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Блог на MongoDB</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+    <div class="container">
+        <h1>📝 Блог на MongoDB</h1>
+        <nav></nav>
+        <div class="user-box">Користувач: <select id="userSelect"></select></div>
+    </div>
+</header>
+
+<main class="container">
+    <div class="toolbar">
+        <input type="text" id="q" placeholder="Повнотекстовий пошук за назвою та змістом...">
+        <button class="btn primary" id="searchBtn">Шукати</button>
+    </div>
+    <div class="toolbar">
+        <select id="category"><option value="">Усі категорії</option></select>
+        <input type="text" id="tags" placeholder="Теги через кому, наприклад: docker, aws">
+        <label><input type="radio" name="mode" value="all" checked> усі теги</label>
+        <label><input type="radio" name="mode" value="any"> будь-який тег</label>
+        <button class="btn" id="resetBtn">Скинути</button>
+    </div>
+    <div id="info" class="info"></div>
+    <div id="postsGrid" class="posts-grid"></div>
+    <div id="pager" class="pager"></div>
+</main>
+
+<script src="common.js"></script>
+<script>
+    const state = { page: 1 };
+    const val = id => document.getElementById(id).value.trim();
+
+    async function init() {
+        try {
+            const cats = await api('/api/categories');
+            const select = document.getElementById('category');
+            cats.forEach(c => {
+                const opt = document.createElement('option');
+                opt.value = c.name; opt.textContent = c.name;
+                select.appendChild(opt);
+            });
+            await initUserSelect();
+        } catch (e) { /* список користувачів не критичний для перегляду */ }
+        loadPosts();
+    }
+
+    async function loadPosts() {
+        const params = new URLSearchParams({ page: state.page, perPage: 9 });
+        if (val('q')) params.set('q', val('q'));
+        if (val('category')) params.set('category', val('category'));
+        if (val('tags')) params.set('tags', val('tags'));
+        params.set('mode', document.querySelector('input[name=mode]:checked').value);
+        try {
+            const data = await api('/api/posts?' + params);
+            document.getElementById('info').textContent =
+                'Знайдено постів: ' + data.total + (data.pages ? '. Сторінка ' + data.page + ' з ' + data.pages : '');
+            renderPosts(data.items);
+            renderPager(data);
+        } catch (error) {
+            document.getElementById('postsGrid').innerHTML =
+                '<div class="msg err">Не вдалося завантажити пости: ' + esc(error.message) + '</div>';
+        }
+    }
+
+    function renderPosts(posts) {
+        const grid = document.getElementById('postsGrid');
+        grid.innerHTML = '';
+        if (!posts.length) { grid.innerHTML = '<p>Постів не знайдено.</p>'; return; }
+        posts.forEach(post => {
+            const card = document.createElement('div');
+            card.className = 'post-card';
+            card.onclick = (e) => {
+                const tag = e.target.closest('.tag');
+                if (tag) { addTag(tag.dataset.tag); return; }       // клік по тегу додає його до фільтра
+                location.href = 'post.html?id=' + post._id;           // інакше відкривається сторінка поста
+            };
+            const place = post.location && post.location.place ? `<span>📍 ${esc(post.location.place)}</span>` : '';
+            card.innerHTML = `
+                <img src="${esc(post.featured_image)}" alt="" onerror="this.style.display='none'">
+                <div class="post-body">
+                    <h2 class="post-title">${esc(post.title)}</h2>
+                    <div class="post-meta">
+                        <span>👤 ${esc(post.author.username)}</span>
+                        <span>📁 ${esc(post.category.name)}</span>
+                        <span>📅 ${formatDate(post.published_at)}</span>
+                        ${place}
+                        <span>👁️ ${post.statistics.views}</span>
+                        <span>👍 ${post.statistics.likes ?? 0}</span>
+                        <span>👎 ${post.statistics.dislikes ?? 0}</span>
+                        <span>💬 ${post.statistics.comments_count}</span>
+                    </div>
+                    <p class="post-excerpt">${esc(post.excerpt)}</p>
+                    <div class="tags">${(post.tags || []).map(t => `<span class="tag" data-tag="${esc(t)}">#${esc(t)}</span>`).join('')}</div>
+                </div>`;
+            grid.appendChild(card);
+        });
+    }
+
+    function renderPager(data) {
+        const el = document.getElementById('pager');
+        el.innerHTML = '';
+        if (data.pages <= 1) return;
+        const mk = (label, page, disabled, active) => {
+            const b = document.createElement('button');
+            b.textContent = label;
+            b.className = 'page-btn' + (active ? ' active' : '');
+            b.disabled = !!disabled;
+            b.onclick = () => { state.page = page; loadPosts(); window.scrollTo(0, 0); };
+            el.appendChild(b);
+        };
+        mk('‹', data.page - 1, data.page === 1);
+        for (let i = 1; i <= data.pages; i++) mk(String(i), i, false, i === data.page);
+        mk('›', data.page + 1, data.page === data.pages);
+    }
+
+    function addTag(tag) {
+        const input = document.getElementById('tags');
+        const list = input.value.split(',').map(t => t.trim()).filter(Boolean);
+        if (!list.includes(tag)) list.push(tag);
+        input.value = list.join(', ');
+        state.page = 1;
+        loadPosts();
+    }
+
+    document.getElementById('searchBtn').onclick = () => { state.page = 1; loadPosts(); };
+    document.getElementById('q').onkeydown = e => { if (e.key === 'Enter') { state.page = 1; loadPosts(); } };
+    document.getElementById('category').onchange = () => { state.page = 1; loadPosts(); };
+    document.getElementById('tags').onkeydown = e => { if (e.key === 'Enter') { state.page = 1; loadPosts(); } };
+    document.querySelectorAll('input[name=mode]').forEach(r => r.onchange = () => { state.page = 1; loadPosts(); });
+    document.getElementById('resetBtn').onclick = () => {
+        ['q', 'tags', 'category'].forEach(id => { document.getElementById(id).value = ''; });
+        state.page = 1; loadPosts();
+    };
+
+    init();
+</script>
+</body>
+</html>

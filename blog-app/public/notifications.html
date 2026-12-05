@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Сповіщення</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+    <div class="container">
+        <h1>📝 Блог на MongoDB</h1>
+        <nav></nav>
+        <div class="user-box">Користувач: <select id="userSelect"></select></div>
+    </div>
+</header>
+
+<main class="container">
+    <div class="page-head">
+        <h2 class="page-title">Сповіщення</h2>
+        <div class="actions">
+            <label><input type="checkbox" id="onlyUnread"> лише непрочитані</label>
+            <button class="btn" id="readAll">Позначити всі прочитаними</button>
+        </div>
+    </div>
+    <div id="msg" class="msg" style="display:none"></div>
+    <div id="summary" class="info"></div>
+    <div id="list"></div>
+</main>
+
+<script src="common.js"></script>
+<script>
+    const $ = id => document.getElementById(id);
+    const TEXT = {
+        new_comment: n => `<b>${esc(n.from_username)}</b> залишив(ла) коментар до вашого поста «${esc(n.post_title)}»`,
+        reply: n => `<b>${esc(n.from_username)}</b> відповів(ла) на ваш коментар у пості «${esc(n.post_title)}»`
+    };
+
+    async function load() {
+        showMsg('msg', '', 'ok');
+        if (!currentUserId()) {
+            $('summary').textContent = ''; $('list').innerHTML = '';
+            return showMsg('msg', 'Оберіть користувача у верхньому правому куті, щоб побачити його сповіщення.', 'warn');
+        }
+        try {
+            const d = await api('/api/notifications' + ($('onlyUnread').checked ? '?unread=true' : ''));
+            $('summary').textContent = 'Непрочитаних сповіщень: ' + d.unread;
+            $('list').innerHTML = d.items.length ? d.items.map(n => `
+                <div class="notif ${n.read ? '' : 'unread'}">
+                    <div class="ico">${n.type === 'reply' ? '↩️' : '💬'}</div>
+                    <div class="grow">
+                        <div>${(TEXT[n.type] || (() => esc(n.type)))(n)}</div>
+                        <div class="comment-date">${formatDateTime(n.created_at)}</div>
+                        <p>${esc(n.text)}</p>
+                    </div>
+                    <button class="btn small" data-id="${esc(n._id)}" data-post="${esc(n.post_id)}">Відкрити пост</button>
+                </div>`).join('') : '<p class="empty">Сповіщень немає.</p>';
+        } catch (e) { showMsg('msg', e.message, 'err'); }
+    }
+
+    $('list').onclick = async (e) => {
+        const b = e.target.closest('button[data-id]');
+        if (!b) return;
+        try { await postJson('/api/notifications/read', { ids: [b.dataset.id] }); } catch (err) { /* не критично */ }
+        location.href = 'post.html?id=' + b.dataset.post;
+    };
+    $('readAll').onclick = async () => {
+        try { const r = await postJson('/api/notifications/read', {}); showMsg('msg', 'Позначено прочитаними: ' + r.updated, 'ok');
+              refreshBadge(); await load(); showMsg('msg', 'Позначено прочитаними: ' + r.updated, 'ok');
+        } catch (e) { showMsg('msg', e.message, 'err'); }
+    };
+    $('onlyUnread').onchange = load;
+
+    initUserSelect(load).then(load).catch(e => showMsg('msg', e.message, 'err'));
+</script>
+</body>
+</html>
